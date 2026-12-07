@@ -14,7 +14,9 @@ import (
 )
 
 // OAuthAccessTokenWatcher implements a Watcher interface to watch OAuthAccessTokens
-// and filter them to match only those for the current user
+// and filter token events to match only those for the current user. Bookmark
+// events are forwarded without the user filter so WatchList clients can
+// complete their initial cache sync.
 type OAuthAccessTokenWatcher struct {
 	wrappedWatcher watch.Interface
 	outgoing       chan watch.Event
@@ -31,7 +33,7 @@ var _ watch.Interface = &OAuthAccessTokenWatcher{}
 
 // NewOAuthAccessTokenWatcher creates new OAuthAccessTokenWatcher by wrapping a channel of watched
 // oauthaccesstokens. The username parameter allows filtering the oauthaccesstokens from the incoming
-// channel for that specific user.
+// channel for that specific user. Bookmark events bypass the filter.
 func newOAuthAccessTokenWatcher(wrappedWatcher watch.Interface, username string) *OAuthAccessTokenWatcher {
 	return &OAuthAccessTokenWatcher{
 		wrappedWatcher: wrappedWatcher,
@@ -55,7 +57,7 @@ func (w *OAuthAccessTokenWatcher) Stop() {
 	}
 }
 
-// ResultChan returns channel for filtered results
+// ResultChan returns the channel of user-filtered token events and unfiltered bookmark events
 func (w *OAuthAccessTokenWatcher) ResultChan() <-chan watch.Event {
 	return w.outgoing
 }
@@ -72,6 +74,21 @@ func (w *OAuthAccessTokenWatcher) Watch(ctx context.Context) {
 			switch event.Type {
 			case watch.Error:
 				w.outgoing <- event
+			case watch.Bookmark:
+				tokenOrig, ok := event.Object.(*oauthapi.OAuthAccessToken)
+				if !ok {
+					if !w.sendEvent(ctx, createErrorEvent(errors.NewInternalError(fmt.Errorf("failed to convert incoming bookmark object to an OAuthAccessToken type")))) {
+						return
+					}
+					continue
+				}
+				// Bookmark events carry metadata such as the resource version rather
+				// than a complete token and must bypass the user filter so WatchList
+				// clients can complete their initial cache sync.
+				event.Object = (*oauthapi.UserOAuthAccessToken)(tokenOrig)
+				if !w.sendEvent(ctx, event) {
+					return
+				}
 			default:
 				obj := event.Object
 				if cacheable, ok := obj.(runtime.CacheableObject); ok {
@@ -93,6 +110,21 @@ func (w *OAuthAccessTokenWatcher) Watch(ctx context.Context) {
 			w.Stop()
 			return
 		}
+	}
+}
+
+// sendEvent forwards the event to the consumer unless the watcher is stopped
+// or the request context is cancelled. It returns false when the Watch loop
+// should stop without delivering further events.
+func (w *OAuthAccessTokenWatcher) sendEvent(ctx context.Context, event watch.Event) bool {
+	select {
+	case w.outgoing <- event:
+		return true
+	case <-w.stopCh:
+		return false
+	case <-ctx.Done():
+		w.Stop()
+		return false
 	}
 }
 
