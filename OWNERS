@@ -1,7 +1,11 @@
 reviewers:
   - control-plane-approvers
+  - liouk
+  - ibihim
   - sanchezl
 approvers:
   - control-plane-approvers
+  - liouk
+  - ibihim
   - sanchezl
 component: oauth-apiserver
